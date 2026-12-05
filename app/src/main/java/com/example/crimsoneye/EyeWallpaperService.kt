@@ -29,11 +29,15 @@ class EyeWallpaperService : WallpaperService() {
         }
         private val ramp = " .'`^:;-~=+*xoO#%@"
         private val glyphs = ramp.map { it.toString() }
+        private val tr = intArrayOf(255, 255, 40, 40)
+        private val tg = intArrayOf(10, 170, 170, 255)
+        private val tb = intArrayOf(20, 20, 255, 90)
 
         private var visible = false
         private var W = 0; private var H = 0
         private var cols = 80; private var rows = 0
         private var cw = 0f; private var ch = 0f
+        private var eyeA = 1f; private var eyeB = 1f
 
         private var tx = 0f; private var ty = 0f
         private var gx = 0f; private var gy = 0f
@@ -46,8 +50,21 @@ class EyeWallpaperService : WallpaperService() {
         private var idleT = 0.0
         private var anger = 0f
         private var dim = 0f
+        private var flash = 0f
         private var fb = 0f
         private var shakeX = 0f; private var shakeY = 0f
+
+        private var fx = 0
+        private var lastFx = 0
+        private var fxStart = 0.0
+        private var tintPick = 1
+        private var rx = 0.0; private var ry = 0.0
+        private var dartNext = 0.0
+        private var fxId = 0
+        private var fxTime = 0.0
+        private var fxProg = 0.0
+        private var tint = 0
+
         private val t0 = SystemClock.uptimeMillis()
 
         private val tick = object : Runnable {
@@ -66,6 +83,8 @@ class EyeWallpaperService : WallpaperService() {
             cw = W.toFloat() / cols; ch = cw * 2f
             rows = ceil(H / ch).toInt()
             paint.textSize = ch * 0.95f
+            eyeA = min(W * 0.5f, H * 0.62f)
+            eyeB = eyeA * 0.42f
         }
 
         override fun onVisibilityChanged(v: Boolean) {
@@ -86,6 +105,34 @@ class EyeWallpaperService : WallpaperService() {
             super.onDestroy()
         }
 
+        private fun durOf(id: Int): Double = when (id) {
+            3 -> 3.5
+            4 -> 3.5
+            5 -> 1.6
+            7 -> 4.5
+            8 -> 2.5
+            9 -> 1.8
+            10 -> 1.4
+            else -> 0.0
+        }
+
+        private fun trigger(t: Double, x: Float, y: Float) {
+            var id: Int
+            do { id = Random.nextInt(1, 11) } while (id == lastFx)
+            lastFx = id
+            fx = id
+            fxStart = t
+            tintPick = Random.nextInt(1, 4)
+            when (id) {
+                1 -> { fb = 0.85f; dim = 0.92f; glitch = 1f }
+                2 -> { anger = 1f; dim = 0.5f; fb = 0.5f; glitch = 0.8f }
+                5 -> { rx = x.toDouble(); ry = y.toDouble() }
+                6 -> { flash = 1f; fb = 0.85f }
+                else -> {}
+            }
+            anger = min(1f, anger + 0.12f)
+        }
+
         override fun onTouchEvent(e: MotionEvent) {
             if (W == 0) return
             lastTouch = SystemClock.uptimeMillis()
@@ -93,11 +140,12 @@ class EyeWallpaperService : WallpaperService() {
             ty = (e.y / H - 0.5f) * 2f
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    tp = 0.4f
-                    glitch = 1f
-                    fb = 0.85f
-                    dim = 0.92f
-                    anger = min(1f, anger + 0.34f)
+                    val nx = (e.x - W / 2f) / eyeA
+                    val ny = (e.y - H / 2f) / (eyeB * 1.15f)
+                    if (nx * nx + ny * ny < 1f) {
+                        tp = 0.4f
+                        trigger((SystemClock.uptimeMillis() - t0) / 1000.0, e.x, e.y)
+                    }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> tp = 1f
             }
@@ -128,6 +176,15 @@ class EyeWallpaperService : WallpaperService() {
         private fun draw() {
             if (W == 0) return
             val t = (SystemClock.uptimeMillis() - t0) / 1000.0
+
+            val fxT = t - fxStart
+            val dur = durOf(fx)
+            val act = fx != 0 && fxT < dur
+            fxId = if (act) fx else 0
+            fxTime = fxT
+            fxProg = if (act) fxT / dur else 0.0
+            tint = if (act && (fx == 3 || fx == 4 || fx == 9)) tintPick else 0
+
             val touching = SystemClock.uptimeMillis() - lastTouch < 2500
             if (!touching) {
                 tx = tiltX; ty = tiltY
@@ -138,12 +195,22 @@ class EyeWallpaperService : WallpaperService() {
                     if (Random.nextDouble() < 0.3) glitch = 0.6f
                 }
             }
-            gx += (tx - gx) * 0.14f; gy += (ty - gy) * 0.14f
+            if (fxId == 9 && t > dartNext) {
+                tx = (Random.nextFloat() - 0.5f) * 2f
+                ty = (Random.nextFloat() - 0.5f) * 2f
+                dartNext = t + 0.14
+            }
+            if (fxId == 10) glitch = max(glitch, 1f)
+
+            val follow = if (fxId == 9) 0.5f else 0.14f
+            gx += (tx - gx) * follow; gy += (ty - gy) * follow
             pupil += (tp - pupil) * 0.2f
             glitch *= 0.9f
             anger = max(0f, anger - 0.0035f)
             dim *= 0.91f
             if (dim < 0.01f) dim = 0f
+            flash *= 0.88f
+            if (flash < 0.02f) flash = 0f
             if (fb > 0f) { fb -= 0.14f; if (fb < 0f) fb = 0f }
             if (anger > 0.5f && Random.nextFloat() < 0.04f) glitch = 0.7f
             if (anger > 0.5f) {
@@ -169,6 +236,7 @@ class EyeWallpaperService : WallpaperService() {
                 render(c, t, open)
                 c.restore()
                 if (dim > 0f) c.drawColor(Color.argb((dim * 255f).toInt(), 0, 0, 0))
+                if (flash > 0f) c.drawColor(Color.argb((flash * 255f).toInt(), 255, 255, 255))
                 if (anger > 0.6f) {
                     val p = (0.5 + 0.5 * sin(t * 9)).toFloat()
                     c.drawColor(Color.argb(((anger - 0.6f) * 120f * p).toInt(), 140, 0, 0))
@@ -180,10 +248,21 @@ class EyeWallpaperService : WallpaperService() {
             val an = anger.toDouble()
             val op = open.toDouble()
             val cx = W / 2.0; val cy = H / 2.0
-            val a = min(W * 0.5, H * 0.62)
+            val a0 = min(W * 0.5, H * 0.62)
+            val sc = if (fxId == 8) 1.0 + 0.09 * sin(fxTime * 13) * (1 - fxProg) else 1.0
+            val a = a0 * sc
             val b = a * 0.42
             val ir = b * 0.95
-            val pr = ir * 0.36 * (0.55 + 0.45 * pupil) * (1 - 0.35 * an)
+            val swirl = if (fxId == 4) sin(PI * fxProg) else 0.0
+            val slit = if (fxId == 3) smooth(0.0, 0.12, fxProg) * (1 - smooth(0.85, 1.0, fxProg)) else 0.0
+            val bleed = if (fxId == 7) smooth(0.0, 0.5, fxProg) * (1 - smooth(0.8, 1.0, fxProg)) else 0.0
+            val rip = if (fxId == 5) 1 - fxProg else 0.0
+            val ringR = fxTime * a0 * 1.5
+            val throb = if (fxId == 8) 1 + 0.25 * sin(fxTime * 13) * (1 - fxProg)
+                else if (fxId == 4) 1 + 0.25 * sin(fxTime * 10) * swirl else 1.0
+            val pr = ir * 0.36 * (0.55 + 0.45 * pupil) * (1 - 0.35 * an) * throb
+            val sx = 1 - 0.72 * slit
+            val sy = 1 + 0.9 * slit
             val ix = cx + gx * (a - ir) * 0.55
             val iy = cy + gy * b * 0.40
             val gRows = glitch > 0.15f
@@ -204,22 +283,24 @@ class EyeWallpaperService : WallpaperService() {
                     var lum: Double; var red: Double
                     if (inEye) {
                         val ex = px - ix; val ey = py - iy; val d = hypot(ex, ey)
+                        val dEff = hypot(ex / sx, ey / sy)
                         val edge = min(dy - topY, botY - dy)
                         val sphere = (1 - 0.45 * nx * nx) * (1 - 0.3 * (dy / b) * (dy / b))
                         val shade = (0.4 + 0.6 * smooth(0.0, b * 0.5, dy - topY)) *
                             (0.6 + 0.4 * smooth(0.0, b * 0.25, botY - dy))
-                        if (d < pr) {
+                        if (dEff < pr) {
                             lum = 0.0; red = 0.0
                         } else if (d < ir) {
                             val ang = atan2(ey, ex)
-                            val kk = (d - pr) / (ir - pr)
-                            val fibers = 0.5 + 0.5 * sin(ang * 40 + vnoise(ang * 8, kk * 5 + t * 0.2) * 6)
-                            val fine = vnoise(ang * 22, kk * 7)
+                            val kk = ((d - pr) / (ir - pr)).coerceIn(0.0, 1.0)
+                            val ang2 = ang + swirl * (kk * 7 + t * 3)
+                            val fibers = 0.5 + 0.5 * sin(ang2 * 40 + vnoise(ang2 * 8, kk * 5 + t * 0.2) * 6)
+                            val fine = vnoise(ang2 * 22, kk * 7)
                             lum = 0.28 + 0.5 * fibers * (1 - 0.4 * kk) + 0.15 * fine
                             red = 0.4 + 0.5 * fibers + 0.25 * an
                             if (abs(kk - 0.33) < 0.06) { lum += 0.25; red *= 0.6 }
                             lum *= 1 - 0.92 * smooth(0.8, 1.0, kk)
-                            if (d < pr + cw * 1.6) { lum += 0.3; red = 1.0 }
+                            if (dEff < pr + cw * 1.6) { lum += 0.3; red = 1.0 }
                             if (hypot(ex + ir * 0.3, ey + ir * 0.35) < cw * 1.3) { lum = 1.0; red = 0.0 }
                             else if (hypot(ex - ir * 0.28, ey - ir * 0.3) < cw * 0.7) { lum = 0.85; red = 0.0 }
                             lum *= shade
@@ -250,6 +331,23 @@ class EyeWallpaperService : WallpaperService() {
                             else if (dLow > 0 && dLow < ch * 0.9) { lum = 0.42; red = 0.4 }
                         }
                         if (op <= 0.12 && abs(nx) < 0.95 && abs(dy) < ch * 0.8) { lum = 0.7; red = 0.6 }
+                        if (bleed > 0.0 && abs(nx) < 0.9 && hash(col.toDouble(), 9.0) < 0.22) {
+                            val y0 = b * s * 0.8
+                            val len = (0.6 + hash(col.toDouble(), 3.0)) * b * 1.6 * bleed
+                            if (dy > y0 && dy < y0 + len) {
+                                lum = 0.5 + 0.35 * hash(col.toDouble(), r.toDouble())
+                                red = 1.0
+                            }
+                        }
+                    }
+                    if (rip > 0.0) {
+                        val dd = hypot(px - rx, py - ry)
+                        val q = (dd - ringR) / (cw * 3.0)
+                        val ring = exp(-q * q) * rip
+                        if (ring > 0.05) {
+                            lum += 0.65 * ring
+                            red = red * (1 - ring) + 0.6 * ring
+                        }
                     }
                     if (lum < 0.04) continue
                     lum = min(1.0, lum)
@@ -257,9 +355,10 @@ class EyeWallpaperService : WallpaperService() {
                     val idx = min(ramp.length - 1, floor(lum * ramp.length).toInt())
                     if (idx == 0) continue
                     val base = 40 + 215 * lum
-                    val rr = base.toInt()
-                    val gg = ((1 - red) * base + red * 10).toInt()
-                    val bb = ((1 - red) * base + red * 20).toInt()
+                    val k2 = 0.25 + 0.75 * lum
+                    val rr = ((1 - red) * base + red * tr[tint] * k2).toInt()
+                    val gg = ((1 - red) * base + red * tg[tint] * k2).toInt()
+                    val bb = ((1 - red) * base + red * tb[tint] * k2).toInt()
                     paint.color = Color.rgb(rr, gg, bb)
                     c.drawText(glyphs[idx], col * cw + shift, r * ch + ch * 0.8f, paint)
                     if (shift != 0f) {
